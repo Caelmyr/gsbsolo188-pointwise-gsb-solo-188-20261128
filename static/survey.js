@@ -17,6 +17,8 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  gain_low:"Gain range lower bound", gain_high:"Gain range upper bound",
+  black_low:"Black level lower bound", black_high:"Black level upper bound", channel:"Neutral RGB channel",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -262,7 +264,7 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes), channel:["R","G","B"]};
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -290,6 +292,8 @@ function updateFields() {
     "screen-row":"Mark two ends of an original screen row.",
     "coating-ledger":"Mark two corners of the original coating patch.",
     "coating-repeat":"Choose a saved screen coating patch or mark another area.",
+    "grey-scheme":"Mark nothing on the image. In Additional parameters, list the five fixed grey ruler points with their actual screen codes and the two engraved line pairs; the card unit is (raw − 32) / 20.",
+    "grey-recheck":"Open the saved grey-ruler scheme, then list this photo's five ruler points and the promised engraved line pair in Additional parameters. The exposure is refit inside the saved device ranges.",
   }[operation()] || instructions[tool.drawing];
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
@@ -304,6 +308,27 @@ function updateFields() {
     "screen-row":{points:[[116,161],[355,161]],row:161},
     "coating-ledger":{points:[[286,67],[398,97]]},
     "coating-repeat":{points:[[286,67],[398,97]]},
+    "grey-scheme":{
+      channel:"G",
+      rulers:[
+        {point:[40,40],screen_code:1},{point:[90,40],screen_code:3},{point:[140,40],screen_code:5},
+        {point:[190,40],screen_code:7},{point:[240,40],screen_code:9},
+      ],
+      line_pairs:[
+        {points:[[60,120],[64,120]]},
+        {points:[[200,120],[204,120]]},
+      ],
+    },
+    "grey-recheck":{
+      rulers:[
+        {point:[40,40],screen_code:1},{point:[90,40],screen_code:3},{point:[140,40],screen_code:5},
+        {point:[190,40],screen_code:7},{point:[240,40],screen_code:9},
+      ],
+      line_pairs:[
+        {points:[[60,120],[64,120]]},
+        {points:[[200,120],[204,120]]},
+      ],
+    },
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
   configureControlPatches(state.current?.measurement.synthetic && examples[operation()]);
@@ -352,9 +377,11 @@ function configureControlPatches(example) {
 
 const savedInput = {
   "screen-switch": {source:"slit-ledger", parameter:"slit_finding", label:"Saved slit ledger",
-    readout:guide => "Seat " + (guide.selected_seat === 1 ? "A" : "B") + " · " + guide.bounds_xyxy.join(", ")},
+    readout:report => "Seat " + (report.guidance.selected_seat === 1 ? "A" : "B") + " · " + report.guidance.bounds_xyxy.join(", ")},
   "coating-repeat": {source:"coating-ledger", parameter:"coating_finding", label:"Saved screen coating",
-    readout:guide => guide.bounds_xyxy.join(", ")},
+    readout:report => report.guidance.bounds_xyxy.join(", ")},
+  "grey-recheck": {source:"grey-scheme", parameter:"grey_finding", label:"Saved grey-ruler scheme",
+    readout:report => "Pair " + (report.archive.separable_pairs.join(", ") || "none") + " kept separable"},
 };
 
 function updateSavedOriginalField() {
@@ -365,9 +392,17 @@ function updateSavedOriginalField() {
   element("saved-original-label").textContent = config.label;
   const select = element("saved-original");
   const previous = select.value;
-  const available = state.results.filter(item => item.operation === config.source && item.report.guidance);
-  select.replaceChildren(option("", config.pairOriginal ? "Choose a saved ledger" : "Use the current outline"), ...available.map(item =>
-    option(item.id, item.report.captures[0].name + " · " + config.readout(item.report.guidance))
+  const available = state.results.filter(item => {
+    if (item.operation !== config.source) return false;
+    if (config.source === "grey-scheme") {
+      return item.report.archive && item.report.archive.separable_pairs.length > 0;
+    }
+    return item.report.guidance;
+  });
+  const emptyLabel = config.source === "grey-scheme" ? "Choose a saved grey-ruler scheme"
+    : config.pairOriginal ? "Choose a saved ledger" : "Use the current outline";
+  select.replaceChildren(option("", emptyLabel), ...available.map(item =>
+    option(item.id, item.report.captures[0].name + " · " + config.readout(item.report))
   ));
   if (available.some(item => item.id === previous)) select.value = previous;
 }
@@ -378,6 +413,16 @@ function useSavedOriginal(params) {
   if (!config || !id) return;
   const item = state.results.find(result => result.id === id && result.operation === config.source);
   const source = state.captures.find(capture => capture.id === item?.captures[0]);
+  if (config.source === "grey-scheme") {
+    if (!id) throw new Error("Choose the saved grey-ruler scheme to recheck against.");
+    if (!item?.report.archive) throw new Error("Choose a saved grey-ruler scheme with an adopted curve.");
+    params[config.parameter] = {
+      title: item.report.title,
+      archive: item.report.archive,
+    };
+    params.exposure_summary = item.report.exposure_summary;
+    return;
+  }
   const guide = item?.report.guidance;
   const current = state.current;
   if (!source || !guide || guide.grid[0] !== current.height || guide.grid[1] !== current.width

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import colour, colour_change, cover, contours, inlets, lineaments, optical_witness, screen_stock, mosaic, patch_grid, native_check, objects, optical_quality, quality, reflectance, registration, render, routes, scale, texture, transects
+from . import colour, colour_change, cover, contours, grayscale, inlets, lineaments, optical_witness, screen_stock, mosaic, patch_grid, native_check, objects, optical_quality, quality, reflectance, registration, render, routes, scale, texture, transects
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -69,6 +69,11 @@ TOOLS = OrderedDict([
                        {"maximum_chroma":10.5}, "unusual", "L*")),
     ("neutral", Operation("Neutral-panel balance", "Photometry", 1, 1, "polygon", colour.neutral_balance,
                          {"gain_limit":1.55}, "clipping", "L*")),
+    ("grey-scheme", Operation("Neutral-panel grey-ruler scheme", "Photometry", 1, 1, "none", grayscale.grey_scheme_setup,
+                              {"gain_low":1.65,"gain_high":2.35,"black_low":-.55,"black_high":.55,"channel":"G"},
+                              "graycode", "display codes")),
+    ("grey-recheck", Operation("Grey-ruler repeat verification", "Photometry", 1, 1, "none", grayscale.grey_scheme_recheck,
+                               {}, "graycode", "display codes")),
     ("exposure", Operation("Broad exposure consistency", "Photometry", 1, 1, "polygon", colour.exposure_falloff,
                           {"radius":12,"limit":.18}, "shade", "relative luma")),
     ("tone", Operation("Image tone clipping", "Photometry", 1, 1, "none", render.histogram_review,

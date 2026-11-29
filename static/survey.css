@@ -124,3 +124,8 @@ dialog label{display:block;margin:9px 0}
 #control-patches{margin:9px 0;display:grid;gap:7px}
 .control-patch-fields{display:grid;gap:5px;grid-template-columns:1fr;min-width:0}
 .control-patch-fields > :is(button,select,input){width:100%}
+.fringe-step{margin-top:4px}
+#candidate-choice{margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:4px;background:#f4f6ee}
+#candidate-choice h4{margin-bottom:7px}
+.candidate-row{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12px}
+.candidate-row input{width:auto}

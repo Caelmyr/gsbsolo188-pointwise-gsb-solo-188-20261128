@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import colour, colour_change, cover, contours, inlets, lineaments, optical_witness, screen_stock, mosaic, patch_grid, native_check, objects, optical_quality, quality, reflectance, registration, render, routes, scale, texture, transects
+from . import colour, colour_change, cover, contours, fringe, inlets, lineaments, optical_witness, screen_stock, mosaic, patch_grid, native_check, objects, optical_quality, quality, reflectance, registration, render, routes, scale, texture, transects
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -21,6 +21,7 @@ class Operation:
     defaults: dict
     layer: str | None
     unit: str
+    store_bound: bool = False
 
     def public(self):
         return {
@@ -133,6 +134,10 @@ TOOLS = OrderedDict([
                            {"delta_limit":.05}, "unusual", "Lab distance")),
     ("colour-variation", Operation("Local colour variability", "Photometry", 1, 1, "polygon", native_check.contextual_colour_spread,
                                   {"averaging":3.5,"limit":5}, "unusual", "Lab chroma")),
+    ("fringe-relief", Operation("Fringe phase relief", "Fringe profilometry", 4, 4, "fringe", fringe.fringe_relief,
+                                {"line_axis":"vertical","unwrapping_choice":"edge"}, "breaks", "original fringe cycles")),
+    ("fringe-pair-check", Operation("Long-period fringe pair check", "Fringe profilometry", 4, 4, "pair", fringe.pair_check,
+                                    {"period_ratio":3.0}, "selection", "original fringe cycles", store_bound=True)),
 ])
 
 
@@ -154,7 +159,9 @@ def compute(store, workspace_id, operation, capture_ids, parameters):
     frames = [store.load_frame(handle) for handle in handles]
     options = dict(tool.defaults)
     options.update(mapping(parameters, "Measurement parameters"))
-    if tool.maximum > 2:
+    if tool.store_bound:
+        report, arrays = tool.handler(store, frames, options)
+    elif tool.maximum > 2:
         report, arrays = tool.handler(frames, options)
     else:
         report, arrays = tool.handler(*frames, options)

@@ -17,6 +17,8 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  line_axis:"Scribe line direction", line_index:"Scribe column / row (blank uses the reference)",
+  unwrapping_choice:"Unwrapping candidate", period_ratio:"Long-period ratio (original cycles per repeat cycle)",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -196,9 +198,31 @@ function drawOverlay() {
   context.clearRect(0, 0, canvas.width, canvas.height);
   if (!state.points.length) return;
   const coords = state.points;
+  const lineWidth = Math.max(1, canvas.width / 450);
+  context.lineWidth = lineWidth;
+  if (op()?.drawing === "fringe") {
+    if (coords.length >= 2) {
+      const [a, b] = coords;
+      context.strokeStyle = "#7fe3d4";
+      context.fillStyle = "#7fe3d422";
+      context.strokeRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]),
+        Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+    }
+    if (coords.length >= 3) {
+      const [, , ref] = coords;
+      context.strokeStyle = "#ff9d5c";
+      context.fillStyle = "#ff9d5c";
+      context.beginPath();
+      context.arc(ref[0], ref[1], Math.max(3, canvas.width / 150), 0, 2 * Math.PI);
+      context.stroke();
+      context.beginPath();
+      context.arc(ref[0], ref[1], Math.max(1.5, canvas.width / 320), 0, 2 * Math.PI);
+      context.fill();
+    }
+    return;
+  }
   context.strokeStyle = "#ecf4c2";
   context.fillStyle = "#e9d48d55";
-  context.lineWidth = Math.max(1, canvas.width / 450);
   context.beginPath();
   context.moveTo(coords[0][0], coords[0][1]);
   for (const [x,y] of coords.slice(1)) context.lineTo(x,y);
@@ -229,7 +253,12 @@ async function pick(event) {
   state.pixel = mark;
   if (op().drawing !== "none") {
     if ((op().drawing === "pair" && state.points.length === 2) || op().drawing === "point") state.points = [];
-    if (state.points.length < 24) state.points.push(mark);
+    if (op().drawing === "fringe") {
+      if (state.points.length < 3) state.points.push(mark);
+      else state.points[2] = mark;
+    } else if (state.points.length < 24) {
+      state.points.push(mark);
+    }
     element("clear-marks").disabled = !state.points.length;
     element("marks-status").textContent = state.points.length + (state.points.length === 1 ? " mark" : " marks");
     drawOverlay();
@@ -262,7 +291,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {
+    descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"],
+    palette:Object.keys(palettes), line_axis:["vertical","horizontal"], unwrapping_choice:["edge","line"],
+  };
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -282,6 +314,7 @@ function updateFields() {
     line:"Click along the trace to add vertices. No marks uses the suggested line.",
     pair:"Click the two required locations on the image.",
     point:"Choose the measured source pixel.",
+    fringe:"Click two opposite screen-area corners, then the zero-height reference pixel.",
     none:"Click a pixel for a RGB reading.",
   };
   element("drawing-instructions").textContent = {
@@ -290,10 +323,13 @@ function updateFields() {
     "screen-row":"Mark two ends of an original screen row.",
     "coating-ledger":"Mark two corners of the original coating patch.",
     "coating-repeat":"Choose a saved screen coating patch or mark another area.",
+    "fringe-relief":"Mark the screen rectangle and the zero-height reference, then pick the scribe column or row.",
+    "fringe-pair-check":"Mark the two adjacent pixels to check, and choose the saved fringe relief they belong to.",
   }[operation()] || instructions[tool.drawing];
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   updateSavedOriginalField();
+  updateFringeParentField();
   const examples = {
     overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
     classify:{training:[{land:"blue_trace",points:[[36,58],[52,58],[52,74],[36,74]]},
@@ -316,6 +352,17 @@ function updateFields() {
     const label = make("label","Second capture");
     label.append(choice);
     extra.replaceChildren(label);
+  } else if (tool.maximum === 4 && tool.minimum === 4) {
+    extra.replaceChildren(make("p","Four ordered phase steps"));
+    for (let step = 1; step <= 4; step++) {
+      const choice = make("select");
+      choice.className = "fringe-step";
+      choice.dataset.step = String(step);
+      choice.append(option("", `Phase step ${step}`), ...state.captures.map(x => option(x.id, x.measurement.name)));
+      const label = make("label", `Step ${step} (${(step - 1) * 90}°)`);
+      label.append(choice);
+      extra.append(label);
+    }
   } else if (tool.maximum > 2) {
     const listing = make("div", undefined, "check-list");
     for (const item of others) {
@@ -334,6 +381,7 @@ function updateFields() {
   element("preview").disabled = !state.current;
   element("save").disabled = !state.current;
   element("analysis-result").hidden = true;
+  element("candidate-choice").hidden = true;
 }
 function configureControlPatches(example) {
   const container = element("control-patches");
@@ -372,6 +420,23 @@ function updateSavedOriginalField() {
   if (available.some(item => item.id === previous)) select.value = previous;
 }
 
+function updateFringeParentField() {
+  const field = element("fringe-parent-field");
+  if (operation() !== "fringe-pair-check") {
+    field.hidden = true;
+    return;
+  }
+  field.hidden = false;
+  const select = element("fringe-parent");
+  const previous = select.value;
+  const available = state.results.filter(item => item.operation === "fringe-relief");
+  select.replaceChildren(
+    option("", "Choose the saved fringe relief"),
+    ...available.map(item => option(item.id, item.report.title + " · " + item.created_at.substring(11, 16)))
+  );
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
 function useSavedOriginal(params) {
   const config = savedInput[operation()];
   const id = element("saved-original").value;
@@ -395,7 +460,14 @@ function inputForMeasurement(save) {
   if (!selected) throw new Error("Choose a capture first.");
   const captures = [selected.id];
   if (tool.maximum === 2 && element("secondary")?.value) captures.push(element("secondary").value);
-  if (tool.maximum > 2) captures.push(...Array.from(document.querySelectorAll(".timed-choice:checked")).map(item => item.value));
+  if (tool.minimum === 4 && tool.maximum === 4) {
+    const steps = Array.from(document.querySelectorAll(".fringe-step")).map(entry => entry.value);
+    if (steps.some(value => !value)) throw new Error("Choose all four ordered phase-step frames.");
+    if (new Set(steps).size !== 4) throw new Error("Each phase step must use a different frame.");
+    captures.splice(0, captures.length, ...steps);
+  } else if (tool.maximum > 2) {
+    captures.push(...Array.from(document.querySelectorAll(".timed-choice:checked")).map(item => item.value));
+  }
   const params = {};
   for (const input of document.querySelectorAll("[data-parameter]")) {
     if (!input.value) continue;
@@ -411,9 +483,17 @@ function inputForMeasurement(save) {
     if (tool.drawing === "pair" && state.points.length !== 2) throw new Error("Mark two locations on the image.");
     if (tool.drawing === "line" && state.points.length < 2) throw new Error("Mark at least two profile points.");
     if (tool.drawing === "polygon" && state.points.length < 3) throw new Error("Mark at least three polygon vertices.");
+    if (tool.drawing === "fringe" && state.points.length !== 3) throw new Error("Mark two rectangle corners and the reference point.");
     if (tool.drawing === "pair") params.markers = state.points;
     else if (tool.drawing === "point") [params.x,params.y] = state.points[0];
     else if (tool.drawing !== "none") params.points = state.points;
+  } else if (tool.drawing === "fringe") {
+    throw new Error("Mark two rectangle corners and the reference point.");
+  }
+  if (operation() === "fringe-pair-check") {
+    const parent = element("fringe-parent").value;
+    if (!parent) throw new Error("Choose the saved fringe relief finding this pair belongs to.");
+    params.parent_finding = parent;
   }
   if (savedInput[operation()]) {
     const original = useSavedOriginal(params);
@@ -499,6 +579,7 @@ async function measure(save) {
     element("analysis-title").textContent = report.title;
     metrics(element("analysis-stats"), report.statistics);
     reportData(element("analysis-details"), report);
+    if (Array.isArray(report.candidates)) renderCandidates(report.candidates);
     notice(save ? "Finding saved." : "Measurement complete.");
     if (save) {
       await listFindings();
@@ -507,6 +588,31 @@ async function measure(save) {
     }
   } finally {
     element("save").disabled = element("preview").disabled = !state.current;
+  }
+}
+function renderCandidates(candidates) {
+  const host = element("candidate-choice");
+  host.replaceChildren();
+  host.hidden = false;
+  host.append(make("h4", "Unwrapping candidates"));
+  for (const candidate of candidates) {
+    const row = make("label", undefined, "candidate-row");
+    const radio = make("input");
+    radio.type = "radio";
+    radio.name = "unwrapping_choice";
+    radio.value = candidate.id;
+    const current = document.querySelector("[data-parameter='unwrapping_choice']")?.value || "edge";
+    radio.checked = candidate.id === current;
+    radio.addEventListener("change", () => {
+      const field = document.querySelector("[data-parameter='unwrapping_choice']");
+      if (field) field.value = candidate.id;
+    });
+    const text = make("span",
+      `${candidate.label} · retained ${candidate.retained_edges} edges · cuts ${candidate.cut_edges}` +
+      ` · half-cycle ${candidate.half_cycle_edges} · scribe segments ${candidate.scribe_segments}` +
+      (candidate.extra_cuts_vs_edge_candidate !== undefined ? ` · extra cuts ${candidate.extra_cuts_vs_edge_candidate}` : ""));
+    row.append(radio, text);
+    host.append(row);
   }
 }
 function showTab(key) {
@@ -524,6 +630,7 @@ async function listFindings() {
   element("result-count").textContent = data.results.length || "";
   paintFindings();
   updateSavedOriginalField();
+  updateFringeParentField();
 }
 function paintFindings() {
   const choices = state.results.map(item => {
